@@ -20,6 +20,8 @@ public final class MiChargeClient implements ChargingControls.Paths {
     private static final int SET_PATH = 43;
     private static final int FLAG_PRIVATE_VENDOR = 0x10000000;
 
+    private IBinder service;
+
     private MiChargeClient() {}
 
     @Override public String read(String path) throws IOException {
@@ -30,26 +32,25 @@ public final class MiChargeClient implements ChargingControls.Paths {
         return transact(SET_PATH, path, Integer.toString(value), Parcel::readInt);
     }
 
-    private <T> T transact(int code, String path, String value, Function<Parcel, T> decode)
+    private synchronized <T> T transact(int code, String path, String value, Function<Parcel, T> decode)
             throws IOException {
+        if (service == null) {
+            service = ServiceManager.checkService(DESCRIPTOR + "/default");
+            if (service == null) throw new IOException("MiCharge unavailable");
+        }
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(DESCRIPTOR);
             data.writeString(path);
             if (value != null) data.writeString(value);
-            IBinder service = ServiceManager.checkService(DESCRIPTOR + "/default");
-            if (service == null || !service.transact(code, data, reply, FLAG_PRIVATE_VENDOR)) {
-                String error = service == null ? "MiCharge unavailable"
-                        : "MiCharge transaction rejected: " + path;
-                if (code == SET_PATH) throw new NotApplied(error);
-                throw new IOException(error);
+            if (!service.transact(code, data, reply, FLAG_PRIVATE_VENDOR)) {
+                throw new IOException("MiCharge transaction rejected: " + path);
             }
             reply.readException();
-            // Parcel.readInt() would decode a missing write status as success.
-            if (reply.dataAvail() < Integer.BYTES) throw new IOException("Short reply: " + path);
             return decode.apply(reply);
-        } catch (RemoteException | RuntimeException e) {
+        } catch (RemoteException e) {
+            service = null;
             throw new IOException("MiCharge transaction failed: " + path, e);
         } finally {
             reply.recycle();
